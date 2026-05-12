@@ -1,0 +1,115 @@
+require('dotenv').config();
+const express = require('express');
+const axios = require('axios');
+const cors = require('cors');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const COMMISSION = 0.20;
+const DPO_TOKEN = process.env.DPO_COMPANY_TOKEN;
+const DPO_SERVICE = process.env.DPO_SERVICE_TYPE;
+const DPO_API = process.env.DPO_API_URL;
+const DPO_PAY = process.env.DPO_PAYMENT_URL;
+const SITE = process.env.YOUR_SITE_URL;
+
+// Test route to confirm server is running
+app.get('/', (req, res) => {
+  res.json({ 
+    status: 'YouthMarket DPO Server is Running!',
+    message: 'Tanzania Payment Server Active'
+  });
+});
+
+// Create DPO payment
+app.post('/create-payment', async (req, res) => {
+  try {
+    const { amount, buyerEmail, buyerName, serviceTitle, orderId } = req.body;
+    const platformFee = (amount * COMMISSION).toFixed(2);
+    const sellerAmount = (amount * 0.8).toFixed(2);
+
+    const xmlRequest = `
+      <?xml version='1.0' encoding='utf-8'?>
+      <API3G>
+        <CompanyToken>${DPO_TOKEN}</CompanyToken>
+        <Request>createToken</Request>
+        <Transaction>
+          <PaymentAmount>${amount}</PaymentAmount>
+          <PaymentCurrency>USD</PaymentCurrency>
+          <CompanyRef>${orderId}</CompanyRef>
+          <RedirectURL>${SITE}/payment-success</RedirectURL>
+          <BackURL>${SITE}/payment-cancel</BackURL>
+          <CompanyRefUnique>1</CompanyRefUnique>
+          <PTL>30</PTL>
+        </Transaction>
+        <Services>
+          <Service>
+            <ServiceType>${DPO_SERVICE}</ServiceType>
+            <ServiceDescription>${serviceTitle}</ServiceDescription>
+            <ServiceDate>${new Date().toISOString().slice(0,10)} 00:00</ServiceDate>
+          </Service>
+        </Services>
+      </API3G>
+    `;
+
+    const response = await axios.post(DPO_API, xmlRequest, {
+      headers: { 'Content-Type': 'application/xml' }
+    });
+
+    const tokenMatch = response.data.match(/<TransToken>(.*?)<\/TransToken>/);
+    const token = tokenMatch ? tokenMatch[1] : null;
+    if (!token) throw new Error('DPO token creation failed');
+
+    const paymentUrl = `${DPO_PAY}?ID=${token}`;
+    res.json({ success: true, token, paymentUrl, platformFee, sellerAmount });
+
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Verify payment after buyer pays
+app.post('/verify-payment', async (req, res) => {
+  try {
+    const { token } = req.body;
+    const xmlRequest = `
+      <?xml version='1.0' encoding='utf-8'?>
+      <API3G>
+        <CompanyToken>${DPO_TOKEN}</CompanyToken>
+        <Request>verifyToken</Request>
+        <TransactionToken>${token}</TransactionToken>
+      </API3G>
+    `;
+    const response = await axios.post(DPO_API, xmlRequest, {
+      headers: { 'Content-Type': 'application/xml' }
+    });
+    const resultMatch = response.data.match(/<Result>(.*?)<\/Result>/);
+    const result = resultMatch ? resultMatch[1] : '999';
+    if (result === '000') {
+      res.json({ success: true, message: 'Payment confirmed' });
+    } else {
+      res.json({ success: false, message: 'Payment not confirmed' });
+    }
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.listen(process.env.PORT || 3001, () => {
+  console.log('YouthMarket DPO Server running!');
+});{
+  "name": "youthmarket-dpo-server",
+  "version": "1.0.0",
+  "description": "YouthMarket DPO Payment Server",
+  "main": "dpo-server.js",
+  "scripts": {
+    "start": "node dpo-server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "axios": "^1.4.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.3"
+  }
+}
